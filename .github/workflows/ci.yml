@@ -1,0 +1,53 @@
+# CPU-only CI: lint + full test suite, no GPU required.
+#
+# The project's default `uv sync` targets CUDA (cu130 torch index, unsloth,
+# bitsandbytes, flash-linear-attention, causal-conv1d CUDA kernels), which is
+# neither fast nor buildable on a stock GitHub runner. Instead we install CPU
+# torch plus the non-CUDA project dependencies into a plain venv. The unsloth
+# import in joyce/train/run.py is guarded, so the whole suite passes without it.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Create venv and install CPU torch
+        run: |
+          uv venv --python 3.12
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install non-CUDA project dependencies
+        run: |
+          uv pip install \
+            transformers \
+            datasets \
+            peft \
+            huggingface-hub \
+            openai \
+            python-dotenv \
+            tqdm \
+            matplotlib \
+            seaborn \
+            prompt-toolkit
+
+      - name: Install dev tools
+        run: uv pip install pytest ruff
+
+      - name: Lint
+        run: uv run --no-project ruff check .
+
+      - name: Test
+        run: uv run --no-project pytest -q

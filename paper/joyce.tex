@@ -1,0 +1,268 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{natbib}
+
+\definecolor{codebg}{gray}{0.95}
+\definecolor{thinking}{gray}{0.5}
+\definecolor{speech}{HTML}{1a6b2a}
+\definecolor{injected}{HTML}{8b4513}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  breaklines=true,
+  frame=single,
+  framesep=5pt,
+  columns=fullflexible,
+}
+
+\title{\textbf{Joyce: Continuous Stream-of-Consciousness Language Modeling}\\[0.5em]
+\large Fine-tuning a base LLM for uninterrupted inner monologue\\with interleaved user input and tool use}
+\author{Sarthak Shah}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present Joyce, a fine-tuning paradigm that replaces the standard turn-based chat format with a continuous token stream where \emph{thinking is the default state}. Built on Qwen3.5-4B-Base, the model generates inner monologue continuously; user input and tool responses are injected into the stream as external events rather than conversational turns. We describe the stream format, data generation pipeline, training methodology, and inference harness architecture. Our approach requires only 4,684 training examples generated via DeepSeek API at a cost under \$4, and trains via QLoRA on consumer hardware (RTX~4060, 8GB VRAM).
+\end{abstract}
+
+\section{Introduction}
+
+Standard LLM chat architectures impose an artificial turn-taking structure: the user speaks, the model responds, then waits. This paradigm does not exist in the transformer architecture itself---user tokens and assistant tokens are mechanically identical, and the role distinction is purely a training convention.
+
+Joyce removes this convention. The model is always generating: inner monologue is the default state, spoken output is a deliberate act marked by explicit tokens, and user input is an interruption injected into the ongoing stream. This paradigm enables:
+\begin{itemize}
+    \item \textbf{Interruptible generation}: Users can interrupt mid-speech, and the model adapts naturally.
+    \item \textbf{Asynchronous tool use}: The model continues thinking while tool calls execute.
+    \item \textbf{Idle cognition}: The model continues low-rate background thinking between user interactions.
+    \item \textbf{Personality via seeds}: Different initial thoughts produce different behaviors without system prompts.
+\end{itemize}
+
+\section{Stream Format}
+
+Joyce uses 10 special tokens mapped to inactive control token slots in the Qwen3.5 vocabulary (no embedding resize required):
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{Token} & \textbf{Model-generated?} & \textbf{Loss-masked?} \\
+\midrule
+\texttt{<say>}, \texttt{</say>} & Yes & No \\
+\texttt{<tool\_call>}, \texttt{</tool\_call>} & Yes & No \\
+\texttt{<user>}, \texttt{</user>} & No (injected) & Yes \\
+\texttt{<tool\_response>}, \texttt{</tool\_response>} & No (injected) & Yes \\
+\texttt{<tools>}, \texttt{</tools>} & No (injected) & Yes \\
+\bottomrule
+\end{tabular}
+\caption{Special tokens. Injected tokens are logit-banned at inference to prevent the model from generating them.}
+\label{tab:tokens}
+\end{table}
+
+A typical stream looks like:
+
+\begin{lstlisting}
+(*@\textcolor{thinking}{I am a helpful coding assistant who thinks carefully.}@*)
+(*@\textcolor{injected}{<user> How do I reverse a linked list? </user>}@*)
+(*@\textcolor{thinking}{Classic data structures question. Should cover iterative...}@*)
+(*@\textcolor{speech}{<say> You can reverse a linked list iteratively using three pointers... </say>}@*)
+(*@\textcolor{thinking}{wonder if they'll ask about recursion next}@*)
+\end{lstlisting}
+
+\section{Data Generation Pipeline}
+
+\subsection{Source Datasets}
+
+We draw from four sources totaling 5,000 target conversations:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llr}
+\toprule
+\textbf{Source} & \textbf{Type} & \textbf{Count} \\
+\midrule
+OpenAssistant (OASST2) & Multi-turn Q\&A & 1,500 \\
+WildChat & Real ChatGPT logs & 1,500 \\
+Capybara & Deep multi-turn & 1,250 \\
+ToolACE & Tool-calling & 750 \\
+\bottomrule
+\end{tabular}
+\caption{Training data sources. Six other datasets were evaluated and rejected for quality issues (see Appendix).}
+\label{tab:datasets}
+\end{table}
+
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=0.45\textwidth]{../figures/dataset_composition.pdf}
+%     \caption{Dataset source distribution.}
+%     \label{fig:dataset-comp}
+% \end{figure}
+
+\subsection{Transform Pipeline}
+
+Source conversations are transformed into stream format via a three-stage pipeline:
+
+\begin{enumerate}
+    \item \textbf{Turn grouping}: Conversations are segmented into groups of (user message, optional tool calls/responses, assistant response).
+    \item \textbf{Inner monologue generation}: DeepSeek API generates the thinking segments between turns. First turns receive a ``seed thought'' instruction; continuation turns receive prior context.
+    \item \textbf{Programmatic splicing}: Markers in the DeepSeek output (\texttt{TOOLCALL}, \texttt{TOOLRESULT}) are replaced with properly formatted special token blocks. Speech is wrapped in \texttt{<say>}...\texttt{</say>}.
+\end{enumerate}
+
+Post-processing includes:
+\begin{itemize}
+    \item 8-word n-gram deduplication to detect LLM re-output artifacts
+    \item Random afterthought truncation (varied lengths)
+    \item Speech interrupt simulation (15\% of multi-say examples)
+    \item Tool definition injection (\texttt{<tools>} blocks for ToolACE examples)
+\end{itemize}
+
+\subsection{Data Quality}
+
+Validation checks structural correctness (balanced tags, proper nesting) and quality heuristics (duplication detection, minimum content thresholds). Of 5,000 target conversations, 4,684 survived the full pipeline.
+
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=0.55\textwidth]{../figures/masking_breakdown.pdf}
+%     \caption{Label masking breakdown: 24.6\% of real tokens are masked (user input, tool responses, tool definitions).}
+%     \label{fig:masking}
+% \end{figure}
+
+\section{Training}
+
+\subsection{Method}
+
+We use QLoRA \citep{dettmers2023qlora} on Qwen3.5-4B-Base with the following configuration:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Base model & Qwen3.5-4B-Base \\
+Quantization & 4-bit (NF4) \\
+LoRA rank / alpha & 32 / 64 \\
+Target modules & All attention + MLP projections \\
+Max sequence length & 2,048 \\
+Batch size (effective) & 16 (1 $\times$ 16 grad accum) \\
+Learning rate & 2e-4 (cosine schedule) \\
+Warmup & 5\% of steps \\
+Optimizer & Paged AdamW 8-bit \\
+Epochs & 3 \\
+Hardware & RTX 4060 Mobile (8GB VRAM) \\
+\bottomrule
+\end{tabular}
+\caption{Training hyperparameters.}
+\label{tab:hyperparams}
+\end{table}
+
+\subsection{Loss Masking}
+
+The causal LM loss is computed only on tokens the model should learn to generate: inner monologue, \texttt{<say>}...\texttt{</say>} speech content, \texttt{<tool\_call>}...\texttt{</tool\_call>} invocations, and all plain text outside injected blocks. Tokens within \texttt{<user>}...\texttt{</user>}, \texttt{<tool\_response>}...\texttt{</tool\_response>}, and \texttt{<tools>}...\texttt{</tools>} blocks receive label $-100$ (ignored by PyTorch's cross-entropy loss).
+
+\subsection{Results}
+
+% Uncomment after training:
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=0.7\textwidth]{../figures/loss_curve.pdf}
+%     \caption{Training and evaluation loss curves.}
+%     \label{fig:loss}
+% \end{figure}
+%
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=0.7\textwidth]{../figures/lr_schedule.pdf}
+%     \caption{Cosine learning rate schedule with 5\% warmup.}
+%     \label{fig:lr}
+% \end{figure}
+
+\textit{Training results will be added after the training run completes.}
+
+\section{Inference Architecture}
+
+\subsection{Generation Loop}
+
+The inference harness manages a continuous autoregressive loop using plain \texttt{transformers} with manual KV cache management. The loop:
+
+\begin{enumerate}
+    \item Samples the next token from processed logits (temperature + top-p sampling).
+    \item Routes the token based on state: thinking (hidden), speaking (streamed to user), or tool-calling (buffered).
+    \item Checks for user interrupt between tokens.
+    \item Throttles idle generation after \texttt{</say>} to conserve compute.
+\end{enumerate}
+
+\subsection{Idle Throttling}
+
+After speech ends, the model enters idle mode with chunk-based exponential slowdown:
+
+\begin{itemize}
+    \item Generate a chunk of $N$ tokens at full GPU speed, then sleep.
+    \item After each sleep: double the delay, halve the chunk size.
+    \item Initial: 120 tokens / 0.5s delay. Decays to 1 token / 3600s (1 tok/hour).
+\end{itemize}
+
+This uses \texttt{asyncio.sleep} for cancellable waits---when user input arrives, the sleep is interrupted immediately and generation resumes at full speed.
+
+\subsection{Safety Mechanisms}
+
+\begin{itemize}
+    \item \textbf{Logit banning}: Injected-only tokens (\texttt{<user>}, \texttt{</user>}, \texttt{<tool\_response>}, \texttt{</tool\_response>}, \texttt{<tools>}, \texttt{</tools>}, and EOS) have their logits set to $-\infty$.
+    \item \textbf{Max say budget}: \texttt{</say>} is forced after 512 speaking tokens.
+    \item \textbf{Max think budget}: \texttt{<say>} is forced after 1,024 thinking tokens without speech.
+    \item \textbf{Mid-speech interrupt}: If user input arrives during \texttt{<say>}, the harness forces \texttt{</say>} before injecting \texttt{<user>}.
+\end{itemize}
+
+\section{Related Work}
+
+\begin{itemize}
+    \item \textbf{Quiet-STaR} \citep{zelikman2024quietstar}: Hidden reasoning tokens, but no user interleaving or continuous generation.
+    \item \textbf{Pause Tokens} \citep{goyal2024think}: Extra computation tokens, but unidirectional (no interleaving).
+    \item \textbf{COCONUT} \citep{hao2024training}: Reasoning in continuous latent space, abandoning language.
+    \item \textbf{MIRROR} (2025): Continuous inner monologue across turns via prompting, not fine-tuning.
+\end{itemize}
+
+None of these combine continuous generation, interleaved user input, tool use, and SFT on a unified stream format.
+
+\section{Conclusion}
+
+Joyce demonstrates that a small base model (4B parameters) can be fine-tuned to maintain a continuous stream of consciousness with interleaved external events. The approach requires minimal data (under 5,000 examples), minimal compute (consumer GPU), and minimal cost (under \$4 in API fees for data generation). Key contributions:
+
+\begin{enumerate}
+    \item A stream format that unifies thinking, speech, user input, and tool use in a single token sequence.
+    \item A data generation pipeline that transforms existing conversations into stream format via LLM-generated inner monologue.
+    \item An async inference harness with chunk-based idle throttling and cancellable sleeps.
+\end{enumerate}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+
+\section{Dropped Datasets}
+\label{app:dropped}
+
+The following datasets were evaluated and rejected during development:
+
+\begin{itemize}
+    \item \textbf{SmolTalk}: Bland customer-service scripts with zero personality.
+    \item \textbf{UltraChat}: AI-generated slop with numbered lists and ``As an AI language model''.
+    \item \textbf{Empathetic Dialogues}: HuggingFace dropped dataset script support; cannot be loaded.
+    \item \textbf{Glaive}: Extremely low diversity tool-calling (repetitive patterns).
+    \item \textbf{Hermes}: Single-turn only; no multi-turn conversations.
+    \item \textbf{Magpie}: Formulaic markdown tutorial style with disconnected follow-ups.
+\end{itemize}
+
+\end{document}

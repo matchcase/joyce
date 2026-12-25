@@ -1,0 +1,7 @@
+{
+  "loss": 1.2743109733300297,
+  "perplexity": 3.5762364386992,
+  "num_examples": 228,
+  "num_batches": 228,
+  "num_tokens": 131292
+}

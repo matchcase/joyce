@@ -1,0 +1,22 @@
+/data/
+.env
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.venv/
+*.pt
+*.bin
+*.safetensors
+wandb/
+outputs/
+unsloth_compiled_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Recorded chat sessions (scripts/tui.py --record session.jsonl)
+*.jsonl
+
+# OS cruft
+.DS_Store
