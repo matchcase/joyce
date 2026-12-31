@@ -20,6 +20,8 @@ This repository contains the **merged weights** (LoRA adapter merged into [Qwen/
 
 ## How it works
 
+Illustrative stream trace:
+
 ```
 I am Joyce. I think before I speak, and I always have something on my mind.
 <user>How do I reverse a linked list?</user>
@@ -54,10 +56,12 @@ uv run python scripts/tui.py --model outputs/joyce-v1-merged --4bit
 Or load directly in Python:
 
 ```python
+import asyncio
+
 from joyce.inference import StreamHarness
 
 harness = StreamHarness(model_path="matchcase/joyce", load_in_4bit=True)
-await harness.start("What is consciousness?")
+asyncio.run(harness.start("What is consciousness?", max_tokens=256))
 ```
 
 ## Special tokens
@@ -131,8 +135,10 @@ temporary memory; pass `--fourbit` on 8GB GPUs):
 - **Perplexity**: **3.5762**
 - **Evaluated split**: 228 held-out examples (`test_size=0.05`, `seed=42`), 131,292 unmasked assistant tokens (`results/val_loss_v1_merged.json`)
 
+To evaluate the merged checkpoint on a locally prepared validation split (writing to a separate path so the committed report is preserved):
+
 ```bash
-uv run python scripts/eval_val_loss.py --model outputs/joyce-v1-merged --dataset data/tokenized --fourbit --output results/val_loss_v1_merged.json
+uv run python scripts/eval_val_loss.py --model outputs/joyce-v1-merged --dataset data/tokenized --fourbit --output results/val_loss_local.json
 ```
 
 ## Inference
@@ -142,7 +148,7 @@ The inference harness runs a continuous generation loop with two speed modes:
 - **Fast**: after user input and during speech, full-speed generation
 - **Idle**: after speech ends, exponentially decaying generation speed; each idle token sleeps 0.3s, growing 1.1× per token up to a ~1 tok/hr cap
 
-**Adaptive idle decay**: the idle profile scales with input complexity. Short
+**Adaptive idle decay**: the idle profile scales with input length and tool-call context. Short
 inputs ("yes", "ok"; ≤2 words) decay aggressively (1.5× longer initial delay,
 faster growth); normal inputs get the standard profile; long inputs get an
 extended thinking budget (0.7× initial delay, slower growth, up to 32

@@ -126,8 +126,10 @@ cross-entropy; pass `--fourbit` on 8GB GPUs):
 - **Perplexity**: **3.5762**
 - **Evaluated split**: 228 held-out examples (`test_size=0.05`, `seed=42`), 131,292 unmasked assistant tokens (`results/val_loss_v1_merged.json`)
 
+To evaluate a merged checkpoint on a locally prepared validation split (writing to a separate path so the committed report is preserved):
+
 ```bash
-uv run python scripts/eval_val_loss.py --model outputs/joyce-v1-merged --dataset data/tokenized --fourbit --output results/val_loss_v1_merged.json
+uv run python scripts/eval_val_loss.py --model outputs/joyce-v1-merged --dataset data/tokenized --fourbit --output results/val_loss_local.json
 ```
 
 ## Inference behaviour
@@ -135,7 +137,7 @@ uv run python scripts/eval_val_loss.py --model outputs/joyce-v1-merged --dataset
 The harness runs a continuous generation loop with two speed modes: **fast**
 (after user input and during speech) and **idle** (after `</say>`, each token
 sleeps 0.3s, growing 1.1× per token up to ~1 tok/hr). **Adaptive idle decay**
-scales the profile with input complexity: short inputs (≤2 words) decay
+scales the profile with input length and tool-call context: short inputs (≤2 words) decay
 aggressively, normal inputs use the standard profile, long inputs get an
 extended thinking budget, and tool calls always grant 32 fast tokens to process
 the result. Sampling defaults: temperature 0.7, top-p 0.9.

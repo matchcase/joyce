@@ -3,18 +3,18 @@
 Sources (conversation):
   - OpenAssistant (OpenAssistant/oasst2): real human Q&A, multi-turn
   - WildChat (allenai/WildChat-1M): real user conversations from ChatGPT
-  - Capybara (LDJnr/Capybara): deep multi-turn, zero AI slop, Apache 2.0
+  - Capybara (LDJnr/Capybara): deep multi-turn conversations, filtered for boilerplate disclaimers, Apache 2.0
 
 Sources (tool-use):
   - ToolACE (Team-ACE/ToolACE): diverse API tool-calling conversations
 
-DROPPED (bad quality, DO NOT RE-ADD):
-  - smoltalk: bland customer-service chatbot scripts, zero personality
-  - ultrachat: AI-generated slop ("As an AI language model"), numbered lists
-  - empathetic_dialogues: HuggingFace dropped dataset script support, can't load
-  - glaive: extremely low diversity tool-calling, repetitive
-  - hermes: single-turn only, no multi-turn back-and-forth
-  - magpie: formulaic markdown tutorial style, disconnected follow-ups
+Excluded candidates (screened out via boilerplate heuristics and qualitative review):
+  - smoltalk: uniform customer-service style with low conversational diversity
+  - ultrachat: frequent formulaic disclaimers ("As an AI language model") and list templates
+  - empathetic_dialogues: HuggingFace dropped dataset script support; cannot load
+  - glaive: low structural diversity in tool-calling trajectories
+  - hermes: single-turn only; lacks multi-turn dialogue
+  - magpie: tutorial-style formatting with loosely connected follow-up turns
 
 Output: list of dicts with keys {id, source, turns: [{role, content, ...}]}
   Tool-use turns may also include:
@@ -227,7 +227,7 @@ def fetch_capybara(limit: int) -> list[dict[str, Any]]:
     """Fetch and normalize Capybara conversations.
 
     Deep multi-turn conversations from curated sources (Airoboros, Know-Logic,
-    GPTeacher, etc.), aggressively filtered for AI slop. Apache 2.0 license.
+    GPTeacher, etc.), filtered for boilerplate assistant disclaimers. Apache 2.0 license.
     Format: {"conversation": [{"input": "...", "output": "..."}, ...]}
     """
     print("Fetching Capybara...")
@@ -258,7 +258,7 @@ def fetch_capybara(limit: int) -> list[dict[str, Any]]:
         if not _is_english(turns[0]["content"]):
             continue
 
-        # Skip if assistant opens with AI slop
+        # Skip if assistant opens with boilerplate AI disclaimers (first 200 chars)
         first_asst = turns[1]["content"][:200].lower()
         if "as an ai" in first_asst or "as a language model" in first_asst:
             continue

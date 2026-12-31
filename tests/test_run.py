@@ -1,9 +1,9 @@
-"""Tests for joyce.train.run: training configuration.
+"""Tests for joyce.train.run: training and adapter-merge configuration.
 
 Covers:
-  - Fix #2: uses base Trainer (not SFTTrainer) to preserve custom labels
-  - Fix #3: merge_and_save loads base model in full precision
-  - Fix #15: weight_decay and eval split included
+  - Base Trainer selection (preserves custom pre-tokenized labels)
+  - Full-precision base loading during adapter merging
+  - Weight decay, train/eval split validation, seed, shared constants, and merge CLI
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import pytest
 
 
 class TestTrainerChoice:
-    """Fix #2: base Trainer preserves custom labels."""
+    """Base Trainer preserves custom pre-tokenized label masks."""
 
     def test_uses_base_trainer_not_sft(self):
         from joyce.train.run import train
@@ -43,7 +43,7 @@ class TestTrainerChoice:
 
 
 class TestMergePrecision:
-    """Fix #3: merge in full precision."""
+    """Adapter merge loads the base model in full precision."""
 
     def test_merge_loads_full_precision(self):
         from joyce.train.run import merge_and_save
@@ -53,7 +53,7 @@ class TestMergePrecision:
 
 
 class TestTrainingConfig:
-    """Fix #15: weight_decay and eval split."""
+    """Training configuration includes weight decay and held-out eval split."""
 
     def test_weight_decay_parameter(self):
         from joyce.train.run import train
@@ -80,7 +80,7 @@ class TestTrainingConfig:
 
 
 class TestEvalFractionValidation:
-    """Fix #29: eval_fraction must be validated."""
+    """eval_fraction must lie in [0, 1)."""
 
     def test_rejects_fraction_ge_1(self):
         from joyce.train.run import train
@@ -113,7 +113,7 @@ class TestEvalFractionValidation:
 
 
 class TestSharedConstants:
-    """Fix #14: run.py imports shared constants from train/__init__.py."""
+    """run.py imports shared BASE_MODEL and MAX_SEQ_LEN constants."""
 
     def test_run_uses_shared_base_model(self):
         import inspect
@@ -124,7 +124,7 @@ class TestSharedConstants:
         assert "from joyce.train import BASE_MODEL, MAX_SEQ_LEN" in source
 
     def test_training_args_has_seed(self):
-        """Fix #29b: TrainingArguments should have explicit seed."""
+        """TrainingArguments sets an explicit seed."""
         import inspect
 
         from joyce.train.run import train
@@ -134,7 +134,7 @@ class TestSharedConstants:
 
 
 class TestMergeCLI:
-    """Fix #27: merge_and_save accessible via CLI subcommand."""
+    """merge_and_save is exposed via the CLI merge subcommand."""
 
     def test_merge_subcommand_exists(self):
         import inspect

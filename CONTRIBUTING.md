@@ -18,8 +18,7 @@ uv sync
 
 ## Before you open a pull request
 
-Run the test suite and the linter, both of which CI-equivalent checks expect to
-pass:
+Run the test suite and the linter. Both must pass:
 
 ```bash
 uv run pytest

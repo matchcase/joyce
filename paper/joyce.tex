@@ -24,35 +24,36 @@
   frame=single,
   framesep=5pt,
   columns=fullflexible,
+  escapeinside={(*@}{@*)},
 }
 
 \title{\textbf{Joyce: Continuous Stream-of-Consciousness Language Modeling}\\[0.5em]
 \large Fine-tuning a base LLM for uninterrupted inner monologue\\with interleaved user input and tool use}
-\author{Sarthak Shah}
+\author{Sarthak Shah \\ \texttt{shahsarthakw@gmail.com}}
 \date{\today}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We present Joyce, a fine-tuning paradigm that replaces the standard turn-based chat format with a continuous token stream where \emph{thinking is the default state}. Built on Qwen3.5-4B-Base, the model generates inner monologue continuously; user input and tool responses are injected into the stream as external events rather than conversational turns. We describe the stream format, data generation pipeline, training methodology, and inference harness architecture. Our approach requires only 4,684 training examples generated via DeepSeek API at a cost under \$4, and trains via QLoRA on consumer hardware (RTX~4060, 8GB VRAM).
+We present Joyce, a fine-tuning paradigm that replaces the standard turn-based chat format with a continuous token stream where \emph{thinking is the default state}. Built on Qwen3.5-4B-Base, the model generates inner monologue continuously; user input and tool responses are injected into the stream as external events rather than conversational turns. We describe the stream format, data generation pipeline, training methodology, and async inference harness architecture. Starting from 5,000 target conversations transformed via the DeepSeek API at a cost under \$4, 4,684 validated examples survived filtering and 4,543 tokenized examples ($\le$2,048 tokens; 4,315 train / 228 held-out validation) entered QLoRA training on a single consumer GPU (RTX~4060, 8GB VRAM). After 3 epochs (810 steps), the merged checkpoint achieves a held-out token-weighted validation loss of 1.2743 (perplexity 3.5762 across 131,292 unmasked tokens).
 \end{abstract}
 
 \section{Introduction}
 
-Standard LLM chat architectures impose an artificial turn-taking structure: the user speaks, the model responds, then waits. This paradigm does not exist in the transformer architecture itself---user tokens and assistant tokens are mechanically identical, and the role distinction is purely a training convention.
+Standard LLM chat architectures impose an artificial turn-taking structure: the user speaks, the model responds, then waits. This paradigm does not exist in the transformer architecture itself; user tokens and assistant tokens are mechanically identical, and the role distinction is purely a training convention.
 
 Joyce removes this convention. The model is always generating: inner monologue is the default state, spoken output is a deliberate act marked by explicit tokens, and user input is an interruption injected into the ongoing stream. This paradigm enables:
 \begin{itemize}
     \item \textbf{Interruptible generation}: Users can interrupt mid-speech, and the model adapts naturally.
-    \item \textbf{Asynchronous tool use}: The model continues thinking while tool calls execute.
+    \item \textbf{Asynchronous tool dispatch}: Tool calls execute asynchronously via \texttt{asyncio}, keeping the interface and interrupt queue responsive while awaiting tool results before injecting \texttt{<tool\_response>} and continuing generation.
     \item \textbf{Idle cognition}: The model continues low-rate background thinking between user interactions.
     \item \textbf{Personality via seeds}: Different initial thoughts produce different behaviors without system prompts.
 \end{itemize}
 
 \section{Stream Format}
 
-Joyce uses 10 special tokens mapped to inactive control token slots in the Qwen3.5 vocabulary (no embedding resize required):
+Joyce uses 10 special tokens reusing existing slots in the Qwen3.5 vocabulary (no embedding resize required): 6 repurposed inactive vision/object-reference control slots (\texttt{<|object\_ref\_start|>}, \texttt{<|object\_ref\_end|>}, \texttt{<|box\_start|>}, \texttt{<|box\_end|>}, \texttt{<|quad\_start|>}, \texttt{<|quad\_end|>}) for \texttt{<user>}, \texttt{</user>}, \texttt{<say>}, \texttt{</say>}, \texttt{<tools>}, and \texttt{</tools>}, plus 4 existing native tool-use special tokens (\texttt{<tool\_call>}, \texttt{</tool\_call>}, \texttt{<tool\_response>}, \texttt{</tool\_response>}):
 
 \begin{table}[h]
 \centering
@@ -67,7 +68,7 @@ Joyce uses 10 special tokens mapped to inactive control token slots in the Qwen3
 \texttt{<tools>}, \texttt{</tools>} & No (injected) & Yes \\
 \bottomrule
 \end{tabular}
-\caption{Special tokens. Injected tokens are logit-banned at inference to prevent the model from generating them.}
+\caption{Special tokens. During training, loss masking sets labels to $-100$ across injected blocks (\texttt{<user>}...\texttt{</user>}, \texttt{<tool\_response>}...\texttt{</tool\_response>}, and \texttt{<tools>}...\texttt{</tools>}). At inference, the 6 injected boundary tokens plus EOS are logit-banned.}
 \label{tab:tokens}
 \end{table}
 
@@ -85,13 +86,13 @@ A typical stream looks like:
 
 \subsection{Source Datasets}
 
-We draw from four sources totaling 5,000 target conversations:
+We draw from four sources with target fetch caps totaling 5,000 conversations (Figure~\ref{fig:dataset-comp}):
 
 \begin{table}[h]
 \centering
 \begin{tabular}{llr}
 \toprule
-\textbf{Source} & \textbf{Type} & \textbf{Count} \\
+\textbf{Source} & \textbf{Type} & \textbf{Target Count} \\
 \midrule
 OpenAssistant (OASST2) & Multi-turn Q\&A & 1,500 \\
 WildChat & Real ChatGPT logs & 1,500 \\
@@ -99,16 +100,16 @@ Capybara & Deep multi-turn & 1,250 \\
 ToolACE & Tool-calling & 750 \\
 \bottomrule
 \end{tabular}
-\caption{Training data sources. Six other datasets were evaluated and rejected for quality issues (see Appendix).}
+\caption{Training data source fetch targets (5,000 total). Six candidate datasets were screened out prior to synthesis (see Appendix~\ref{app:dropped}).}
 \label{tab:datasets}
 \end{table}
 
-% \begin{figure}[h]
-%     \centering
-%     \includegraphics[width=0.45\textwidth]{../figures/dataset_composition.pdf}
-%     \caption{Dataset source distribution.}
-%     \label{fig:dataset-comp}
-% \end{figure}
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.45\textwidth]{../figures/dataset_composition.pdf}
+    \caption{Target dataset source distribution across the four selected corpora.}
+    \label{fig:dataset-comp}
+\end{figure}
 
 \subsection{Transform Pipeline}
 
@@ -128,16 +129,16 @@ Post-processing includes:
     \item Tool definition injection (\texttt{<tools>} blocks for ToolACE examples)
 \end{itemize}
 
-\subsection{Data Quality}
+\subsection{Data Quality and Tokenization}
 
-Validation checks structural correctness (balanced tags, proper nesting) and quality heuristics (duplication detection, minimum content thresholds). Of 5,000 target conversations, 4,684 survived the full pipeline.
+Validation checks structural correctness (balanced tags, proper nesting) and quality heuristics (duplication detection, minimum content thresholds). Of 5,000 target conversations, 4,684 validated stream examples survived filtering. After tokenizing with the Qwen3.5-4B-Base tokenizer and discarding sequences exceeding 2,048 tokens, 4,543 tokenized examples remained and were split 95\%/5\% (\texttt{seed=42}) into 4,315 training examples and 228 held-out validation examples. Across the tokenized dataset, 24.6\% of real tokens fall inside injected blocks and are loss-masked (Figure~\ref{fig:masking}).
 
-% \begin{figure}[h]
-%     \centering
-%     \includegraphics[width=0.55\textwidth]{../figures/masking_breakdown.pdf}
-%     \caption{Label masking breakdown: 24.6\% of real tokens are masked (user input, tool responses, tool definitions).}
-%     \label{fig:masking}
-% \end{figure}
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.55\textwidth]{../figures/masking_breakdown.pdf}
+    \caption{Label masking breakdown: 24.6\% of real tokens are masked (user input, tool responses, tool definitions) and 75.4\% are trainable.}
+    \label{fig:masking}
+\end{figure}
 
 \section{Training}
 
@@ -152,15 +153,15 @@ We use QLoRA \citep{dettmers2023qlora} on Qwen3.5-4B-Base with the following con
 \textbf{Parameter} & \textbf{Value} \\
 \midrule
 Base model & Qwen3.5-4B-Base \\
-Quantization & 4-bit (NF4) \\
+Quantization & 4-bit (NF4, bf16 compute) \\
 LoRA rank / alpha & 32 / 64 \\
 Target modules & All attention + MLP projections \\
 Max sequence length & 2,048 \\
 Batch size (effective) & 16 (1 $\times$ 16 grad accum) \\
 Learning rate & 2e-4 (cosine schedule) \\
-Warmup & 5\% of steps \\
+Warmup / weight decay & 5\% of steps / 0.01 \\
 Optimizer & Paged AdamW 8-bit \\
-Epochs & 3 \\
+Epochs / steps & 3 epochs / 810 steps (seed 42) \\
 Hardware & RTX 4060 Mobile (8GB VRAM) \\
 \bottomrule
 \end{tabular}
@@ -174,22 +175,44 @@ The causal LM loss is computed only on tokens the model should learn to generate
 
 \subsection{Results}
 
-% Uncomment after training:
-% \begin{figure}[h]
-%     \centering
-%     \includegraphics[width=0.7\textwidth]{../figures/loss_curve.pdf}
-%     \caption{Training and evaluation loss curves.}
-%     \label{fig:loss}
-% \end{figure}
-%
-% \begin{figure}[h]
-%     \centering
-%     \includegraphics[width=0.7\textwidth]{../figures/lr_schedule.pdf}
-%     \caption{Cosine learning rate schedule with 5\% warmup.}
-%     \label{fig:lr}
-% \end{figure}
+Training completed 3 epochs (810 optimizer steps) on 4,315 training examples at approximately 96 seconds per step ($\approx$21.6 hours total on a single RTX~4060 8GB GPU). Logged training loss decreased from 1.6963 at step 10 to 0.6597 at step 810, with a run average of 0.9612 (Figure~\ref{fig:loss}), following the cosine learning rate schedule with 5\% warmup (Figure~\ref{fig:lr}).
 
-\textit{Training results will be added after the training run completes.}
+Because Unsloth's in-loop Trainer evaluation materializes full $[B, T, V]$ logits and exceeds 8GB VRAM, we evaluate the merged checkpoint (merged in full precision on CPU and loaded in 4-bit NF4 with bf16 compute via \texttt{scripts/eval\_val\_loss.py}) using chunked cross-entropy over the exact 5\% held-out split (228 examples, 131,292 unmasked assistant tokens; recorded in \texttt{results/val\_loss\_v1\_merged.json}). Table~\ref{tab:results} summarizes the final dataset, training, and held-out validation metrics.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lr}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Target source conversations & 5,000 \\
+Validated stream examples & 4,684 \\
+Tokenized examples ($\le$2,048 tokens) & 4,543 (4,315 train / 228 val) \\
+Masked real tokens & 24.6\% \\
+Training steps (3 epochs) & 810 ($\approx$96 s/step, $\approx$21.6 h) \\
+Training loss (start $\rightarrow$ end / mean) & 1.6963 $\rightarrow$ 0.6597 (0.9612) \\
+Held-out validation loss (token-weighted, 4-bit NF4) & 1.2743 \\
+Held-out perplexity & 3.5762 \\
+Held-out evaluated examples / unmasked tokens & 228 / 131,292 \\
+\bottomrule
+\end{tabular}
+\caption{Joyce v1 dataset, training, and held-out validation results.}
+\label{tab:results}
+\end{table}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.7\textwidth]{../figures/loss_curve.pdf}
+    \caption{Training loss curve over 810 steps (3 epochs).}
+    \label{fig:loss}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.7\textwidth]{../figures/lr_schedule.pdf}
+    \caption{Cosine learning rate schedule with 5\% warmup over 810 steps.}
+    \label{fig:lr}
+\end{figure}
 
 \section{Inference Architecture}
 
@@ -206,20 +229,20 @@ The inference harness manages a continuous autoregressive loop using plain \text
 
 \subsection{Idle Throttling}
 
-After speech ends, the model enters idle mode with chunk-based exponential slowdown:
+After speech ends (\texttt{</say>}), the model enters idle mode with adaptive per-token exponential delay rather than fixed chunk sleeping:
 
 \begin{itemize}
-    \item Generate a chunk of $N$ tokens at full GPU speed, then sleep.
-    \item After each sleep: double the delay, halve the chunk size.
-    \item Initial: 120 tokens / 0.5s delay. Decays to 1 token / 3600s (1 tok/hour).
+    \item \textbf{Base delay schedule}: After any full-speed post-speech burst, each idle token sleeps for a delay starting at \texttt{idle\_delay\_start} ($0.3$\,s by default) and multiplied by \texttt{idle\_delay\_growth} ($1.1\times$ per token) up to \texttt{idle\_delay\_cap} ($3{,}600$\,s, $\approx$1 tok/hour).
+    \item \textbf{Adaptive idle profiles}: With \texttt{adaptive\_idle=True} (default), the harness scales the initial burst of full-speed \texttt{fast\_tokens}, initial delay, and growth factor from the preceding user input's word count or tool-call context: 4 fast tokens ($1.5\times$ start delay, $+0.05$ growth) for short inputs ($\le 2$ words); 8 fast tokens (base start delay and growth) for 3--15 words; up to $\min(\text{words}, 32)$ fast tokens ($0.7\times$ start delay, gentler growth) for longer inputs; and 32 fast tokens (base start delay, $1.05\times$ growth) immediately after a tool call.
 \end{itemize}
 
-This uses \texttt{asyncio.sleep} for cancellable waits---when user input arrives, the sleep is interrupted immediately and generation resumes at full speed.
+Sleeps wait on an \texttt{asyncio.Event} via \texttt{asyncio.wait\_for} for cancellable waits: when user input arrives, the sleep wakes immediately and generation resumes at full speed.
 
 \subsection{Safety Mechanisms}
 
 \begin{itemize}
-    \item \textbf{Logit banning}: Injected-only tokens (\texttt{<user>}, \texttt{</user>}, \texttt{<tool\_response>}, \texttt{</tool\_response>}, \texttt{<tools>}, \texttt{</tools>}, and EOS) have their logits set to $-\infty$.
+    \item \textbf{Logit banning}: The 6 injected boundary tokens (\texttt{<user>}, \texttt{</user>}, \texttt{<tool\_response>}, \texttt{</tool\_response>}, \texttt{<tools>}, \texttt{</tools>}) and EOS have their logits set to $-\infty$ at inference.
+    \item \textbf{Structural transition masking and cooldown}: Invalid grammar transitions (such as \texttt{</say>} while thinking, or nested \texttt{<say>} / \texttt{<tool\_call>} tags) are masked on each step, and a 64-token idle cooldown (\texttt{min\_think\_tokens=64}) bans \texttt{<say>} immediately after \texttt{</say>}.
     \item \textbf{Max say budget}: \texttt{</say>} is forced after 512 speaking tokens.
     \item \textbf{Max think budget}: \texttt{<say>} is forced after 1,024 thinking tokens without speech.
     \item \textbf{Mid-speech interrupt}: If user input arrives during \texttt{<say>}, the harness forces \texttt{</say>} before injecting \texttt{<user>}.
@@ -238,12 +261,12 @@ None of these combine continuous generation, interleaved user input, tool use, a
 
 \section{Conclusion}
 
-Joyce demonstrates that a small base model (4B parameters) can be fine-tuned to maintain a continuous stream of consciousness with interleaved external events. The approach requires minimal data (under 5,000 examples), minimal compute (consumer GPU), and minimal cost (under \$4 in API fees for data generation). Key contributions:
+Joyce demonstrates that a small base model (4B parameters) can be fine-tuned to maintain a continuous stream of consciousness with interleaved external events. The approach requires minimal data (4,684 validated stream examples; 4,543 tokenized), minimal compute (single consumer GPU), and minimal cost (under \$4 in API fees for data generation), reaching 1.2743 held-out token-weighted validation loss (3.5762 perplexity). Key contributions:
 
 \begin{enumerate}
     \item A stream format that unifies thinking, speech, user input, and tool use in a single token sequence.
     \item A data generation pipeline that transforms existing conversations into stream format via LLM-generated inner monologue.
-    \item An async inference harness with chunk-based idle throttling and cancellable sleeps.
+    \item An async inference harness with adaptive per-token idle throttling and cancellable sleeps.
 \end{enumerate}
 
 \bibliographystyle{plainnat}
@@ -251,18 +274,18 @@ Joyce demonstrates that a small base model (4B parameters) can be fine-tuned to 
 
 \appendix
 
-\section{Dropped Datasets}
+\section{Excluded Candidate Datasets}
 \label{app:dropped}
 
-The following datasets were evaluated and rejected during development:
+Candidate datasets were screened using opening-text boilerplate heuristics over the first 200 characters of assistant responses (excluding ``As an AI'' and ``as a language model'' disclaimers), format compatibility checks, and qualitative manual screening for multi-turn conversational diversity. The following six candidates were excluded:
 
 \begin{itemize}
-    \item \textbf{SmolTalk}: Bland customer-service scripts with zero personality.
-    \item \textbf{UltraChat}: AI-generated slop with numbered lists and ``As an AI language model''.
-    \item \textbf{Empathetic Dialogues}: HuggingFace dropped dataset script support; cannot be loaded.
-    \item \textbf{Glaive}: Extremely low diversity tool-calling (repetitive patterns).
-    \item \textbf{Hermes}: Single-turn only; no multi-turn conversations.
-    \item \textbf{Magpie}: Formulaic markdown tutorial style with disconnected follow-ups.
+    \item \textbf{SmolTalk}: Excluded during qualitative screening due to uniform customer-service phrasing and low stylistic diversity.
+    \item \textbf{UltraChat}: Excluded due to high frequency of boilerplate disclaimers (``As an AI language model'') and repetitive numbered-list templates observed in opening-text checks and manual review.
+    \item \textbf{Empathetic Dialogues}: Incompatible with current HuggingFace \texttt{datasets} loaders after dataset script support was deprecated.
+    \item \textbf{Glaive}: Excluded due to low structural diversity across tool-calling patterns.
+    \item \textbf{Hermes}: Single-turn format only; lacked multi-turn conversational trajectories.
+    \item \textbf{Magpie}: Excluded during qualitative screening due to tutorial-style formatting and loosely connected follow-up turns.
 \end{itemize}
 
 \end{document}

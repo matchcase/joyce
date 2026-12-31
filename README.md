@@ -1,15 +1,12 @@
 # Joyce
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+**Joyce is a Qwen3.5-4B fine-tune that never stops thinking.** It generates a continuous inner monologue by default; user messages and tool outputs drop into the live stream, and `<say>...</say>` marks what is spoken aloud.
 
-A continuous stream-of-consciousness language model. Instead of the standard user/assistant turn-based chat, Joyce thinks continuously as an inner monologue. User input is injected into the stream. Speech is a deliberate act the model performs within the flow of thought.
+**Weights:** [matchcase/joyce on Hugging Face](https://huggingface.co/matchcase/joyce) · **Author:** Sarthak Shah ([matchcase](https://github.com/matchcase)) · **License:** [GPLv3](LICENSE) · Python 3.11+
 
-## How it works
+Illustrative stream trace:
 
-The model generates a single unbroken token stream. Ten special tokens control the interaction:
-
-```
+```text
 I am Joyce. I think before I speak, and I always have something on my mind.
 <user>How do I reverse a linked list?</user>
 Classic data structures question. Should cover iterative approach first...
@@ -20,158 +17,184 @@ They want recursion too. Need to show the base case clearly...
 <say>The recursive approach works by reversing the rest first, then fixing pointers.</say>
 ```
 
-Joyce’s generated prose outside `<say>` is its inner monologue. The TUI displays it alongside speech. The simple CLI prints only speech. The model decides when and what to say. User messages are injected mid-stream and can interrupt speech.
+After `</say>`, Joyce continues thinking in **idle mode** with adaptive per-token exponential decay (slowing from ~3 tok/s toward ~1 tok/hour until the next user input wakes it up). Short inputs (1-2 words) decay quickly; longer inputs and tool outputs receive a larger full-speed post-speech thinking budget. User messages can interrupt mid-speech at any point.
 
-After speaking, the model continues thinking at a decaying rate (idle mode), slowing from ~3 tok/s down to near-zero until the next user message wakes it up. Idle decay adapts to input complexity: short inputs decay faster, long inputs get more thinking budget.
+---
 
 ## Quickstart
 
-The default environment targets Linux, Python 3.11+ and CUDA 13. Install `uv`
-and a matching CUDA toolkit for the compiled kernels. The offline tests can
-run on CPU with the dependencies in [CI](.github/workflows/ci.yml) and the
-Qwen3.5-4B-Base tokenizer cached locally.
+The default environment targets Linux, Python 3.11+, and CUDA 13 (`uv` + matching CUDA toolkit for compiled kernels). The test suite runs on CPU with the non-CUDA dependencies in [CI](.github/workflows/ci.yml) and the `Qwen3.5-4B-Base` tokenizer cached locally.
 
 ```bash
-# From the Joyce source directory, next to pyproject.toml
+# Install dependencies from the repository root
 uv sync
 
-# Download the pretrained weights into the default model path
+# Download pretrained merged weights into the default path
 uv run hf download matchcase/joyce --local-dir outputs/joyce-v1-merged
 
-# Chat with the model (4-bit quantization for 8GB VRAM)
+# Launch the interactive TUI (4-bit quantization fits an 8 GB GPU)
 ./chat.sh
 
-# Or directly:
+# Or invoke the TUI directly
 uv run python scripts/tui.py --model outputs/joyce-v1-merged --4bit
 ```
 
-The model path above (`outputs/joyce-v1-merged`) is what `chat.sh` expects;
-point `--model` elsewhere if you trained your own (see [Training your own](#training-your-own)).
+Or run the async stream harness directly from Python:
 
-### TUI controls
+```python
+import asyncio
+
+from joyce.inference import StreamHarness
+
+harness = StreamHarness(model_path="outputs/joyce-v1-merged", load_in_4bit=True)
+asyncio.run(harness.start("What is consciousness?", max_tokens=256))
+```
+
+---
+
+## Joyce v1 Model Details
+
+| Property | Value |
+|---|---|
+| Base model | [Qwen/Qwen3.5-4B-Base](https://huggingface.co/Qwen/Qwen3.5-4B-Base) (Apache 2.0, 4B params) |
+| Special tokens | 10 tokens mapped onto inactive/native control slots (zero embedding resize) |
+| Dataset | 4,684 validated streams (4,543 tokenized <= 2,048 tokens: 4,315 train / 228 val) from OASST2, WildChat, Capybara, and ToolACE |
+| Training | QLoRA (4-bit NF4, `r=32`, `alpha=64`), 3 epochs / 810 steps on a single RTX 4060 8 GB (~96s/step) |
+| Loss masking | Zero loss on `<user>...</user>`, `<tool_response>...</tool_response>`, and `<tools>...</tools>` |
+| Held-out validation | **1.2743** token-weighted loss / **3.5762** perplexity on 228 held-out examples, 131,292 unmasked tokens ([results/val_loss_v1_merged.json](results/val_loss_v1_merged.json)) |
+
+---
+
+## Interactive Features
+
+### Full-Screen TUI
+
+Thinking tokens render in sage green; speech renders in bold warm cream.
 
 | Key | Action |
-|-----|--------|
-| Enter | Send message |
-| Shift+Enter or Alt+Enter | Newline |
-| Ctrl+C | Clear input / exit |
-| Ctrl+D | Exit |
-| Shift+PageUp/Down | Scroll output |
+|---|---|
+| `Enter` | Send message (interrupts speech or idle thinking immediately) |
+| `Shift+Enter` or `Alt+Enter` | Insert newline |
+| `Ctrl+C` | Clear input / exit |
+| `Ctrl+D` | Exit |
+| `Shift+PageUp` / `PageDown` | Scroll stream output |
 
-Thinking tokens appear in sage green. Speech appears in bold warm cream, separated by blank lines.
+### Token Entropy Visualization
 
-### Entropy visualization
-
-Color each token by sampling uncertainty. Low-entropy (confident) tokens stay the base color; high-entropy (uncertain) tokens shift toward an accent color (sage to purple for thinking, cream to amber for speech):
+Color each generated token by normalized top-p sampling entropy (sage -> purple for inner monologue, cream -> amber for speech):
 
 ```bash
 uv run python scripts/tui.py --model outputs/joyce-v1-merged --4bit --entropy-viz
 ```
 
-### Stream recording
+### Session Recording & Replay
 
-Record a session and replay it with faithful timing:
+Record every token with microsecond timestamps and replay sessions offline at any speed:
 
 ```bash
-# Record
+# Record a session
 uv run python scripts/tui.py --model outputs/joyce-v1-merged --4bit --record session.jsonl
 
 # Replay at 2x speed
 uv run python scripts/replay.py session.jsonl --speed 2.0
 ```
 
-See [Capture 15 seconds of Joyce](docs/DEMO_CAPTURE.md) for a live entropy demo
-and the differences between screen capture and JSONL replay.
+### Few-Shot Stream Examples & Dynamic Personality
 
-### Few-shot examples
-
-Prepend example streams to teach the model a specific interaction style:
+Prepend example streams to steer style (`examples/terse.txt`, `examples/curious.txt`), or change the seed thought in-session (resets the stream for the next message):
 
 ```bash
 uv run python scripts/tui.py --model outputs/joyce-v1-merged --4bit --examples examples/terse.txt
 ```
 
-### Dynamic personality
-
-Set a new seed for the next message. This starts a fresh stream and resets context.
-
-```
+```text
 /personality I am a pirate who speaks only in sea metaphors.
 ```
 
-### Tool use
+### Tool Use
 
-The model can call registered tools (built-in: `math_eval`, `current_time`). When it generates `<tool_call>`, the harness dispatches to the tool registry and injects the result. See `examples/tool_demo.py` for an end-to-end demo that registers two extra real tools, `wiki_summary` (Wikipedia REST API) and `define_word` (dictionaryapi.dev), alongside the built-ins, and prints the full thinking → tool call → tool response → speech flow:
+When the model emits `<tool_call>...</tool_call>`, the harness dispatches to `ToolRegistry` (built-in: `math_eval`, `current_time`) and injects `<tool_response>...</tool_response>` back into the stream. [examples/tool_demo.py](examples/tool_demo.py) registers two live external tools (`wiki_summary` and `define_word`) and prints the full thinking -> tool call -> tool response -> speech flow:
 
 ```bash
 uv run python examples/tool_demo.py --4bit
 ```
 
-## Training your own
+---
 
-### 1. Generate training data
+## Training Your Own
 
-Transform multi-turn conversations into stream format using DeepSeek API for
-inner monologue generation. Set `DEEPSEEK_API_KEY` first (copy `.env.example`
-to `.env` and add your key):
+### 1. Generate stream training data
+
+Transform multi-turn conversations into stream format using the DeepSeek API for inner monologue synthesis. Copy `.env.example` to `.env` and set `DEEPSEEK_API_KEY`:
 
 ```bash
-cp .env.example .env   # then edit .env and set DEEPSEEK_API_KEY
+cp .env.example .env
 uv run python scripts/generate_data.py
 ```
 
-Joyce v1 targeted 5,000 conversations from OASST2, WildChat, Capybara and ToolACE.
-Of 4,684 validated examples, 4,543 entered the tokenized split.
+Joyce v1 targeted 5,000 conversations from OASST2, WildChat, Capybara, and ToolACE; 4,684 validated examples survived filtering and 4,543 entered the tokenized split.
 
-### 2. Train
-
-QLoRA fine-tune on Qwen3.5-4B-Base:
+### 2. Fine-tune with QLoRA
 
 ```bash
 uv run python scripts/train.py
 ```
 
-Runs on an RTX 4060 8GB at ~60s/step (batch_size=1, grad_accum=16, seq_len=2048).
+Default settings (`batch_size=1`, `grad_accum=16`, `max_seq_len=2048`, `epochs=3`) target an 8 GB GPU (~96s/step on an RTX 4060 8 GB).
 
-### 3. Merge and run
-
-Training writes a LoRA adapter to `outputs/joyce-v1`. Merge it into the base
-model, then launch the TUI:
+### 3. Merge, evaluate, and run
 
 ```bash
+# Merge LoRA adapter into the base model
 uv run python -m joyce.train.run merge --adapter outputs/joyce-v1 --output outputs/joyce-v1-merged
+
+# Evaluate the merged checkpoint on a locally prepared validation split (4-bit on 8 GB GPU)
+uv run python scripts/eval_val_loss.py \
+  --model outputs/joyce-v1-merged --dataset data/tokenized --fourbit \
+  --output results/val_loss_local.json
+
+# Launch the TUI on the merged checkpoint
 uv run python scripts/tui.py --model outputs/joyce-v1-merged --4bit
 ```
 
-## Architecture
+Writing to a separate file (`results/val_loss_local.json`) preserves the committed evaluation report (`results/val_loss_v1_merged.json`), which was measured on the original prepared validation split.
 
-- **Base model**: [Qwen/Qwen3.5-4B-Base](https://huggingface.co/Qwen/Qwen3.5-4B-Base) (Apache 2.0)
-- **Special tokens**: 10 tokens mapped to inactive or native control token slots (no embedding resize)
-- **Training**: QLoRA with custom loss masking (zero loss on user input and tool responses)
-- **Inference**: Manual KV cache management with async generation loop, cancellable idle sleeps, logit-banned control tokens
+---
 
-See [SPEC.md](SPEC.md) for the full design document and [docs/](docs/) for detailed guides.
+## Architecture & Documentation
 
-## Project structure
+- **Special tokens** ([docs/tokens.md](docs/tokens.md)): 10 control tokens reusing 6 inactive and 4 native Qwen3.5 slots; injected blocks (`<user>...</user>`, `<tool_response>...</tool_response>`, `<tools>...</tools>`) are loss-masked during training (`joyce/train/prepare.py`), while those 6 injected boundary tokens plus EOS are logit-banned at inference (`joyce/inference/harness.py`).
+- **Inference harness** ([docs/inference.md](docs/inference.md)): manual KV cache management, async cancellable idle sleeps, adaptive idle decay, and mid-stream interruption handling.
+- **CLI reference** ([docs/cli.md](docs/cli.md)): all flags for `tui.py`, `chat.py`, `generate_data.py`, `train.py`, `replay.py`, and `plot_training.py`.
+- **Design spec & paper**: [SPEC.md](SPEC.md) · [paper/joyce.tex](paper/joyce.tex)
+- **Model cards**: [Merged model card](docs/MODEL_CARD_MERGED.md) · [QLoRA adapter card](docs/MODEL_CARD_ADAPTER.md)
 
-```
+---
+
+## Project Structure
+
+```text
 joyce/
-  data/         # Dataset fetching, DeepSeek monologue generation, stream transforms
-  train/        # QLoRA training with custom loss masking
-  inference/    # StreamHarness: continuous generation with async interrupts
-                # StreamRecorder: JSONL session recording with timestamps
-  tools/        # Tool registry and built-in tools (math, time)
+  data/         # Dataset fetching, DeepSeek monologue synthesis, validation
+  train/        # Tokenization, custom loss masking, QLoRA training & merge
+  inference/    # StreamHarness (async generation + interrupts) & StreamRecorder
+  tools/        # ToolRegistry and built-in tools (math_eval, current_time)
   tokens.py     # Special token definitions and encode/decode helpers
 scripts/
-  generate_data.py   # Build training dataset
-  train.py           # Launch training
-  tui.py             # Full-screen chat TUI
-  chat.py            # Simple CLI chat
-  replay.py          # Replay recorded sessions with faithful timing
-  plot_training.py   # Training loss/LR curves
-docs/                # Design docs and guides
+  generate_data.py   # Build stream training dataset
+  train.py           # Launch QLoRA fine-tuning
+  eval_val_loss.py   # Token-weighted held-out validation loss
+  tui.py             # Full-screen interactive TUI
+  chat.py            # Minimal speech-only CLI chat
+  replay.py          # Timed playback of recorded JSONL sessions
+  plot_training.py   # Training loss, LR, dataset, and masking figures
+examples/            # Few-shot stream prompts and live tool demo
+docs/                # Token, inference, CLI guides and model cards
+paper/               # LaTeX write-up and references
 tests/               # pytest suite
 ```
+
+---
 
 ## Development
 
@@ -180,9 +203,11 @@ tests/               # pytest suite
 uv run pytest
 
 # Lint
-uv run ruff check joyce/ scripts/ tests/
+uv run ruff check .
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for contribution and vulnerability-reporting guidelines.
 
 ## License
 
-[GPLv3](LICENSE)
+[GPLv3](LICENSE). The base model (`Qwen/Qwen3.5-4B-Base`) is licensed under Apache 2.0.

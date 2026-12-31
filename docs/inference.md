@@ -11,19 +11,26 @@ by user input at any point.
 ### Lifecycle
 
 ```python
-from joyce.inference.harness import StreamHarness, GenerationConfig
+import asyncio
 
-config = GenerationConfig(temperature=0.7, max_say_tokens=512)
-harness = StreamHarness(model_path="outputs/joyce-v1-merged", config=config)
+from joyce.inference.harness import GenerationConfig, StreamHarness
 
-# Start with first user input (builds seed + prompt, begins generation)
-await harness.start("Hello!", max_tokens=128)
 
-# Once the bounded call returns, continue from the existing cache
-await harness.continue_with("Tell me more.", max_tokens=128)
+async def main() -> None:
+    config = GenerationConfig(temperature=0.7, max_say_tokens=512)
+    harness = StreamHarness(model_path="outputs/joyce-v1-merged", config=config)
 
-# Or use the built-in stdin chat loop:
-await harness.chat_loop()
+    # Start with first user input (builds seed + prompt, begins generation)
+    await harness.start("Hello!", max_tokens=128)
+
+    # Once the bounded call returns, continue from the existing cache
+    await harness.continue_with("Tell me more.", max_tokens=128)
+
+    # Or use the built-in stdin chat loop:
+    # await harness.chat_loop()
+
+
+asyncio.run(main())
 ```
 
 Without a token limit, generation runs continuously. Use
@@ -47,7 +54,7 @@ After each `</say>`, the idle delay starts at `idle_delay_start` (default 0.3s)
 and multiplies by `idle_delay_growth` (default 1.1x) each token, up to
 `idle_delay_cap` (default 3600s, ~1 tok/hr).
 
-With `adaptive_idle=True` (default), the delay profile scales by input complexity:
+With `adaptive_idle=True` (default), the delay profile scales by input length and tool-call context:
 
 | Input type | Fast tokens | Delay start | Growth rate |
 |-----------|-------------|-------------|-------------|
@@ -84,11 +91,18 @@ the harness:
 Record every token with microsecond timestamps:
 
 ```python
-harness.start_recording("session.jsonl")
-try:
-    await harness.start("Hello!", max_tokens=128)
-finally:
-    harness.stop_recording()
+import asyncio
+
+
+async def record_session(harness) -> None:
+    harness.start_recording("session.jsonl")
+    try:
+        await harness.start("Hello!", max_tokens=128)
+    finally:
+        harness.stop_recording()
+
+
+asyncio.run(record_session(harness))
 ```
 
 Each line in the JSONL file contains:
@@ -124,7 +138,7 @@ All parameters with defaults:
 | `idle_delay_start` | 0.3 | Initial per-token delay in idle mode (seconds) |
 | `idle_delay_growth` | 1.1 | Delay multiplier per idle token |
 | `idle_delay_cap` | 3600.0 | Maximum delay cap (seconds) |
-| `adaptive_idle` | True | Scale idle profile by input complexity |
+| `adaptive_idle` | True | Scale idle profile by input length and tool-call context |
 | `temperature` | 0.7 | Sampling temperature (0 = greedy) |
 | `top_p` | 0.9 | Nucleus sampling threshold |
 

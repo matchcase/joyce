@@ -1,10 +1,10 @@
 """Tests for joyce.tokens: special token mapping and encode/decode.
 
 Covers:
-  - Fix #1: decode_stream works with fast tokenizer via _ID_TO_SEMANTIC fallback
-  - Fix #13: regex auto-generated from CONTROL_SLOT_MAP (stays in sync)
-  - Fix #19: no unnecessary global rebinding (module-level mutables work in-place)
-  - General: encode/decode roundtrip, edge cases
+  - Control slot resolution and banned-token sets
+  - Regex synchronization with CONTROL_SLOT_MAP keys
+  - Fast-tokenizer decoding via _ID_TO_SEMANTIC fallback
+  - Encode/decode roundtrips and setup_tokenizer idempotency
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ class TestControlSlotResolution:
             assert control in vocab, f"{control} (for {semantic}) not in vocab"
 
     def test_token_ids_are_distinct(self, tokenizer):
-        """All 8 special tokens map to distinct IDs."""
+        """All 10 special tokens map to distinct IDs."""
         assert len(set(TOKEN_MAP.values())) == len(CONTROL_SLOT_MAP)
 
     def test_banned_ids_populated(self, tokenizer):
@@ -74,7 +74,7 @@ class TestControlSlotResolution:
 
 
 class TestRegexSyncWithMap:
-    """Fix #13: regex is auto-generated from CONTROL_SLOT_MAP keys."""
+    """Token regex stays synchronized with CONTROL_SLOT_MAP keys."""
 
     def test_regex_matches_all_semantic_tokens(self):
         """Regex should match every key in CONTROL_SLOT_MAP."""
@@ -156,7 +156,7 @@ class TestSetupIdempotency:
 
 
 class TestDecodeStream:
-    """Fix #1: decode_stream works reliably with fast tokenizer."""
+    """decode_stream decodes control IDs reliably with fast tokenizers."""
 
     def test_roundtrip_with_tags(self, tokenizer):
         """Encode then decode should preserve semantic tag names."""

@@ -89,8 +89,8 @@ uv run python -m joyce.train.run merge --adapter outputs/joyce-v1 --output outpu
 
 ## replay.py (Session replay)
 
-Replay a recorded JSONL session with timed text and fixed colors. See the
-[demo capture guide](DEMO_CAPTURE.md) for live entropy colors.
+Replay a recorded JSONL session with timed text and fixed colors (live entropy
+coloring is rendered in `tui.py --entropy-viz`).
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|

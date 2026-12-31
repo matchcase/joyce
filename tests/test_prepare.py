@@ -1,11 +1,11 @@
 """Tests for joyce.train.prepare: tokenization and label masking.
 
 Covers:
-  - Fix #8: pad_token_id falls back to eos_token_id instead of 0
-  - Fix #9: masked token stats exclude padding positions
-  - General: build_labels masks user and tool_response content correctly
-  - Token set: <user>, </user>, <say>, </say>, <tool_call>, </tool_call>,
-    <tool_response>, </tool_response> (no <cut>, no <pause>)
+  - Padding token fallback (pad_token_id falls back to eos_token_id instead of 0)
+  - Masked token accounting over unpadded sequence positions
+  - build_labels masking for user, tool_response, and tools blocks
+  - Special token set (<user>, </user>, <say>, </say>, <tool_call>, </tool_call>,
+    <tool_response>, </tool_response>, <tools>, </tools>)
 """
 
 from __future__ import annotations

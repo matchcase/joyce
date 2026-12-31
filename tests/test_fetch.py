@@ -1,10 +1,10 @@
 """Tests for joyce.data.fetch: dataset normalization and filtering.
 
 Covers:
-  - Fix #5: OASST2 rank=0 not treated as rank=999 (falsy-zero bug)
-  - Fix #14: user/assistant alternation is enforced
-  - Fix #18: streaming=True used for large datasets (verified via code inspection)
-  - Tool-use: ToolACE fetcher, tool call parsers
+  - OASST2 rank sorting (rank=0 sorts ahead of positive ranks and None)
+  - User/assistant alternation enforcement (strict and relaxed modes)
+  - Streaming loaders for large corpora (WildChat, ToolACE)
+  - ToolACE tool-call parsing and Capybara boilerplate disclaimer filtering
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ class TestValidConversation:
 
 
 class TestRelaxedAlternation:
-    """Fix #3: allow consecutive user turns (speech interrupt scenarios)."""
+    """Relaxed alternation allows consecutive user turns (speech interrupt scenarios)."""
 
     def test_allows_consecutive_users(self):
         """Relaxed mode: consecutive user messages are valid."""
@@ -149,7 +149,7 @@ class TestRelaxedAlternation:
 
 
 class TestRankSorting:
-    """Fix #5: rank=0 must not be treated as rank=999."""
+    """Rank sorting treats rank=0 as highest priority, not missing."""
 
     def test_rank_zero_is_best(self):
         """rank=0 should sort before rank=1."""
@@ -239,7 +239,7 @@ class TestCapybaraFormat:
         source = inspect.getsource(fetch_capybara)
         assert "LDJnr/Capybara" in source
 
-    def test_capybara_slop_filter(self):
+    def test_capybara_boilerplate_filter(self):
         import inspect
 
         from joyce.data.fetch import fetch_capybara

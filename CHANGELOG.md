@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## Unreleased
 
 ### Added
 - Weights-download step in the Quickstart so a fresh clone runs end-to-end.
@@ -27,9 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `fetch_all` no longer aborts the whole run when a single source fails.
 - `check_tokenizer.py` verifies all 10 special tokens.
 - `chat.sh` uses `python` (not `python3`) to match the uv venv.
-- README token count and training-config accuracy.
 
-## [0.1.0]
+## 0.1.0
 
 Initial release: continuous stream-of-consciousness language model.
 
@@ -41,6 +40,3 @@ Initial release: continuous stream-of-consciousness language model.
 - Tool registry with built-in tools and harness-injected tool definitions.
 - Data pipeline: dataset fetching, DeepSeek monologue transform, validation.
 - Full-screen TUI with entropy visualization and session recording/replay.
-
-[Unreleased]: https://github.com/matchcase/joyce/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/matchcase/joyce/releases/tag/v0.1.0
